@@ -1,5 +1,5 @@
-// CellScope: hexagonal track-density view.
-// Load before script.js. Uses the existing D3 v7 library and dashboard state.
+// CellScope: hexagonal track-density view (toggle inside step 3).
+// Loads before script.js; uses the shared dashboard state defined there.
 let trackDisplayMode = "scatter";
 
 // Assign each track to its closest center on a regular hexagonal lattice.
@@ -41,10 +41,7 @@ function drawTrackExplorer() {
 function drawDensityChart() {
     const container = d3.select("#scatter-chart");
     container.selectAll("*").remove();
-    container.style("flex-direction", "column");
-    selectedTrack = null;
-    selectedTrackKeys = null;
-    d3.select("#track-details").html("");
+    refreshTrackHighlight = null;
 
     const data = getFilteredTracks();
     if (!data.length) {
@@ -53,10 +50,24 @@ function drawDensityChart() {
         return;
     }
 
-    const width = 1100, height = 420;
-    const margin = { top: 20, right: 30, bottom: 55, left: 70 };
+    // Layout: plot, legend, picker, status. The picker is always present
+    // (disabled until a bin is chosen) so the plot height never jumps.
+    const plot = container.append("div").attr("class", "plot");
+    const legend = container.append("div").attr("class", "density-legend");
+
+    const inspector = container.append("div").attr("class", "field-explorer-controls");
+    inspector.append("label").attr("for", "density-track-select").text("Track in bin");
+    const trackPicker = inspector.append("select")
+        .attr("id", "density-track-select")
+        .property("disabled", true);
+    trackPicker.append("option").attr("value", "").text("Click a hexagon first…");
+
+    const status = container.append("div").attr("class", "chart-status");
+
+    const { width, height } = plotSize(plot);
+    const margin = { top: 10, right: 14, bottom: 38, left: 52 };
     const right = width - margin.right, bottom = height - margin.bottom;
-    const radius = 12;
+    const radius = Math.max(7, Math.min(14, width / 70));
     const x = d3.scaleLinear()
         .domain([0, d3.max(tracks, d => d.duration)]).nice()
         .range([margin.left, right]);
@@ -68,18 +79,16 @@ function drawDensityChart() {
     const color = d3.scaleSequentialLog(d3.interpolateRgb("#315f85", "#facc15"))
         .domain([1, Math.max(2, maxCount)]);
 
-    const svg = container.append("svg")
-        .attr("viewBox", `0 0 ${width} ${height}`)
-        .attr("width", "100%")
-        .attr("role", "group")
-        .attr("aria-label", "Hexagonal density of cell tracks");
+    const svg = makeSvg(plot, width, height, "Hexagonal density of cell tracks");
+    const xTicks = Math.max(3, Math.floor((right - margin.left) / 80));
+    const yTicks = Math.max(3, Math.floor((bottom - margin.top) / 45));
 
     svg.append("g").attr("class", "grid")
         .attr("transform", `translate(${margin.left},0)`)
-        .call(d3.axisLeft(y).ticks(7).tickSize(-(right - margin.left)).tickFormat(""));
+        .call(d3.axisLeft(y).ticks(yTicks).tickSize(-(right - margin.left)).tickFormat(""));
     svg.append("g").attr("class", "grid")
         .attr("transform", `translate(0,${bottom})`)
-        .call(d3.axisBottom(x).ticks(10).tickSize(-(bottom - margin.top)).tickFormat(""));
+        .call(d3.axisBottom(x).ticks(xTicks).tickSize(-(bottom - margin.top)).tickFormat(""));
 
     svg.append("defs").append("clipPath").attr("id", "track-density-clip")
         .append("rect").attr("x", margin.left).attr("y", margin.top)
@@ -100,100 +109,80 @@ function drawDensityChart() {
         .attr("stroke", "#1e293b").attr("stroke-width", 0.8)
         .attr("tabindex", 0).attr("role", "button")
         .attr("aria-pressed", "false")
-        .attr("aria-label", d => `${d.tracks.length} tracks in this bin. Select to filter histogram and inspect tracks.`)
+        .attr("aria-label", d => `${d.tracks.length} tracks in this bin. Select to choose a track.`)
         .style("cursor", "pointer");
 
-    svg.append("g").attr("class", "axis")
-        .attr("transform", `translate(0,${bottom})`).call(d3.axisBottom(x).ticks(10));
-    svg.append("g").attr("class", "axis")
-        .attr("transform", `translate(${margin.left},0)`).call(d3.axisLeft(y).ticks(7));
-    svg.append("text").attr("x", (margin.left + right) / 2).attr("y", height - 12)
-        .attr("text-anchor", "middle").attr("fill", "#94a3b8").attr("font-size", 13)
-        .text("Track duration (frames)");
-    svg.append("text").attr("transform", "rotate(-90)").attr("x", -height / 2).attr("y", 18)
-        .attr("text-anchor", "middle").attr("fill", "#94a3b8").attr("font-size", 13)
-        .text("Mean step displacement (px)");
+    addXYAxes(svg, x, y, {
+        left: margin.left, right, top: margin.top, bottom, height,
+        xTicks, yTicks,
+        xLabel: "Track duration (frames)",
+        yLabel: "Mean step displacement (px)"
+    });
 
-    const legend = container.append("div").attr("class", "density-legend");
-    legend.append("span").text(maxCount > 1 ? "Tracks per bin (log color scale)" : "1 track per occupied bin");
+    legend.append("span").text(maxCount > 1 ? "Tracks per bin (log scale)" : "1 track per occupied bin");
     if (maxCount > 1) {
         const scale = legend.append("div").attr("class", "density-scale");
         scale.append("span").text("1");
         scale.append("span").attr("class", "density-gradient");
         scale.append("span").text(maxCount.toLocaleString());
     }
-    const status = container.append("div").attr("class", "scatter-status")
-        .text(`${data.length.toLocaleString()} tracks in ${bins.length.toLocaleString()} occupied bins`);
-    container.append("div").attr("class", "histogram-context")
-        .text("Click a hexagon to filter the histogram and inspect its tracks. Click again to clear.");
+
+    const defaultStatus =
+        `${data.length.toLocaleString()} tracks in ${bins.length.toLocaleString()} bins · click a hexagon, then pick a track`;
+    status.text(defaultStatus);
 
     // A density bin can contain tracks from different fields of view.
     // Never combine their spatial coordinates into a single field map.
-    const inspector = container.append("div")
-        .attr("class", "field-explorer-controls")
-        .style("display", "none");
-    inspector.append("label").attr("for", "density-track-select")
-        .text("Inspect a track from this bin");
-    const trackPicker = inspector.append("select")
-        .attr("id", "density-track-select")
-        .style("min-width", "0")
-        .style("max-width", "100%");
     let activeTracks = [];
 
-    function inspectTrack(track) {
-        selectedTrack = track || null;
-        tooltip.style("visibility", "hidden");
-        if (track) {
-            showTrackDetails(track);
-        } else {
-            d3.select("#track-details").html("");
-            drawFieldExplorer();
-        }
-    }
-
     trackPicker.on("change", function() {
-        inspectTrack(this.value === "" ? null :
-            activeTracks[Number(this.value)]);
+        if (this.value === "") return;
+        selectTrack(activeTracks[Number(this.value)]);
     });
+
+    function resetPicker() {
+        trackPicker.selectAll("option").remove();
+        trackPicker.append("option").attr("value", "").text("Click a hexagon first…");
+        trackPicker.property("disabled", true);
+    }
 
     function chooseBin(bin) {
         activeBin = activeBin === bin.key ? null : bin.key;
-        selectedTrackKeys = activeBin === null ? null : new Set(bin.tracks.map(d => d.track_key));
         marks.attr("opacity", d => activeBin === null || d.key === activeBin ? 1 : 0.2)
             .attr("stroke", d => d.key === activeBin ? "#ffffff" : "#1e293b")
             .attr("stroke-width", d => d.key === activeBin ? 2 : 0.8)
             .attr("aria-pressed", d => String(d.key === activeBin));
-        status.text(activeBin === null
-            ? `${data.length.toLocaleString()} tracks in ${bins.length.toLocaleString()} occupied bins`
-            : `${bin.tracks.length.toLocaleString()} of ${data.length.toLocaleString()} tracks selected`);
-        tooltip.style("visibility", "hidden");
-        drawHistogram();
+        hideTooltip();
 
-        // Singleton bins immediately open the exact track. For larger bins,
-        // offer the individual tracks, identified by cell line and field.
-        activeTracks = activeBin === null ? [] : [...bin.tracks].sort((a, b) =>
+        if (activeBin === null) {
+            activeTracks = [];
+            resetPicker();
+            status.text(defaultStatus);
+            return;
+        }
+
+        status.text(`${bin.tracks.length.toLocaleString()} of ${data.length.toLocaleString()} tracks in this bin`);
+        activeTracks = [...bin.tracks].sort((a, b) =>
             String(a.cell_line).localeCompare(String(b.cell_line)) ||
             String(a.field).localeCompare(String(b.field), undefined, { numeric: true }) ||
             String(a.track_id).localeCompare(String(b.track_id), undefined, { numeric: true }));
+
         trackPicker.selectAll("option").remove();
-        inspector.style("display", activeTracks.length ? "flex" : "none");
-        if (!activeTracks.length) {
-            inspectTrack(null);
-            return;
-        }
+        trackPicker.property("disabled", false);
         trackPicker.append("option").attr("value", "")
-            .text("Choose a track…");
+            .text(`Choose one of ${activeTracks.length} tracks…`);
         trackPicker.selectAll("option.track-option")
             .data(activeTracks).join("option")
             .attr("class", "track-option")
             .attr("value", (d, i) => i)
             .text(d => `${d.cell_line} · ${d.field} · Track ${d.track_id}`);
+
+        // A single-track bin opens that track right away.
         if (activeTracks.length === 1) {
             trackPicker.property("value", "0");
-            inspectTrack(activeTracks[0]);
+            selectTrack(activeTracks[0]);
         } else {
             trackPicker.property("value", "");
-            inspectTrack(null);
         }
     }
 
@@ -204,13 +193,11 @@ function drawDensityChart() {
             if (count) content += `<span style="color:${colors[line]}">${line}</span>: ${count}<br>`;
         }
         content += d.tracks.length === 1
-            ? "<em>Click to inspect this track and filter the histogram</em>"
-            : "<em>Click to filter the histogram and choose a track</em>";
-        tooltip.html(content).style("visibility", "visible")
-            .style("left", `${event.pageX + 15}px`).style("top", `${event.pageY + 15}px`);
-    }).on("mousemove", event => {
-        tooltip.style("left", `${event.pageX + 15}px`).style("top", `${event.pageY + 15}px`);
-    }).on("mouseleave", () => tooltip.style("visibility", "hidden"))
+            ? "<em>Click to follow this track</em>"
+            : "<em>Click, then choose a track below</em>";
+        showTooltip(event, content);
+    }).on("mousemove", moveTooltip)
+      .on("mouseleave", hideTooltip)
       .on("click", (event, d) => chooseBin(d))
       .on("keydown", (event, d) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -227,11 +214,9 @@ function setTrackDisplayMode(mode) {
         .attr("aria-pressed", String(mode === "scatter"));
     d3.select("#density-mode").classed("active", mode === "density")
         .attr("aria-pressed", String(mode === "density"));
-    tooltip.style("visibility", "hidden");
+    hideTooltip();
+    // The animation keeps showing the current field/track.
     drawTrackExplorer();
-    drawHistogram();
-    // Clear any old individual-track trajectory while retaining the global field filter.
-    drawFieldExplorer();
 }
 
 d3.select("#scatter-mode").attr("aria-pressed", "true")

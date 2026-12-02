@@ -1,3 +1,5 @@
+// CellScope: single-screen dashboard.
+// Flow: (1) cell line chips -> (2) movement over time -> (3) pick a track -> (4) watch it move.
 
 const DATA_PATH = "data/processed/";
 
@@ -21,10 +23,91 @@ let frameData = [];
 
 let selectedCellLine = "all";
 let selectedField = "all";
+let selectedTrack = null;
+
+// Set by the active track view so a new selection can be highlighted
+// without a full redraw (null in density mode).
+let refreshTrackHighlight = null;
 
 const tooltip = d3.select("#tooltip");
 
-// Load processed data
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+function showTooltip(event, html) {
+    tooltip.html(html).style("visibility", "visible");
+    moveTooltip(event);
+}
+
+// Keep the tooltip on screen: flip to the left/top near the viewport edges.
+function moveTooltip(event) {
+    const node = tooltip.node();
+    const pad = 15;
+    let left = event.pageX + pad;
+    let top = event.pageY + pad;
+    if (event.clientX + pad + node.offsetWidth > window.innerWidth) {
+        left = event.pageX - pad - node.offsetWidth;
+    }
+    if (event.clientY + pad + node.offsetHeight > window.innerHeight) {
+        top = event.pageY - pad - node.offsetHeight;
+    }
+    tooltip.style("left", `${Math.max(0, left)}px`).style("top", `${Math.max(0, top)}px`);
+}
+
+function hideTooltip() {
+    tooltip.style("visibility", "hidden");
+}
+
+// Measure a .plot container so charts are drawn at their real pixel size.
+function plotSize(plot) {
+    const node = plot.node();
+    return {
+        width: Math.max(240, node.clientWidth),
+        height: Math.max(160, node.clientHeight)
+    };
+}
+
+function makeSvg(plot, width, height, label) {
+    return plot.append("svg")
+        .attr("width", width)
+        .attr("height", height)
+        .attr("viewBox", `0 0 ${width} ${height}`)
+        .attr("role", "group")
+        .attr("aria-label", label);
+}
+
+function addXYAxes(svg, x, y, { left, top, bottom, right, height, xTicks, yTicks, xLabel, yLabel, xFormat = null }) {
+    const xAxis = d3.axisBottom(x).ticks(xTicks);
+    if (xFormat) xAxis.tickFormat(xFormat);
+
+    svg.append("g").attr("class", "axis")
+        .attr("transform", `translate(0,${bottom})`)
+        .call(xAxis);
+    svg.append("g").attr("class", "axis")
+        .attr("transform", `translate(${left},0)`)
+        .call(d3.axisLeft(y).ticks(yTicks));
+
+    svg.append("text").attr("class", "axis-label")
+        .attr("x", (left + right) / 2).attr("y", height - 4)
+        .attr("text-anchor", "middle").text(xLabel);
+    svg.append("text").attr("class", "axis-label")
+        .attr("transform", "rotate(-90)")
+        .attr("x", -(top + bottom) / 2).attr("y", 12)
+        .attr("text-anchor", "middle").text(yLabel);
+}
+
+// Briefly highlight the panel that represents the next step.
+function pulsePanel(id) {
+    const panel = d3.select(`#${id}`);
+    panel.classed("pulse", false);
+    void panel.node().offsetWidth; // restart the CSS animation
+    panel.classed("pulse", true);
+}
+
+// ---------------------------------------------------------------------------
+// Data loading and filters
+// ---------------------------------------------------------------------------
 
 async function loadData() {
     try {
@@ -34,300 +117,155 @@ async function loadData() {
             d3.csv(DATA_PATH + "field_frames.csv", d3.autoType)
         ]);
 
-        console.log("Data loaded successfully");
-        console.log("Fields:", fields.length);
-        console.log("Tracks:", tracks.length);
-        console.log("Frame records:", frameData.length);
-
         updateFieldOptions();
         updateDashboard();
-
     } catch (error) {
         console.error("Error initializing dashboard:", error);
+        d3.select("#summary-line").text("Unable to load data. Serve this folder with a local web server.");
     }
 }
 
-// Return fields matching the current filters
-
 function getFilteredFields() {
     return fields.filter(d =>
-        (selectedCellLine === "all" ||
-            d.cell_line === selectedCellLine) &&
-        (selectedField === "all" ||
-            d.field_key === selectedField)
+        (selectedCellLine === "all" || d.cell_line === selectedCellLine) &&
+        (selectedField === "all" || d.field_key === selectedField)
     );
 }
 
-// Update field dropdown
+function getFilteredTracks() {
+    return tracks.filter(d =>
+        (selectedCellLine === "all" || d.cell_line === selectedCellLine) &&
+        (selectedField === "all" || d.field_key === selectedField) &&
+        Number.isFinite(d.mean_displacement) &&
+        d.valid_steps > 0
+    );
+}
 
 function updateFieldOptions() {
     const availableFields = fields.filter(d =>
-        selectedCellLine === "all" ||
-        d.cell_line === selectedCellLine
-    );
+        selectedCellLine === "all" || d.cell_line === selectedCellLine);
 
     const dropdown = d3.select("#field");
-
     dropdown.selectAll("option").remove();
-
-    dropdown.append("option")
-        .attr("value", "all")
-        .text("All Fields");
-
+    dropdown.append("option").attr("value", "all").text("All fields");
     dropdown.selectAll("option.field-option")
         .data(availableFields)
         .join("option")
         .attr("class", "field-option")
         .attr("value", d => d.field_key)
-        .text(d => `${d.cell_line} - ${d.field}`);
-
+        .text(d => `${d.cell_line} · ${d.field}`);
     dropdown.property("value", selectedField);
 }
 
-// Update summary cards
-
-function updateStatistics() {
+function updateSummary() {
     const filtered = getFilteredFields();
+    const observations = d3.sum(filtered, d => d.observations);
+    const trackCount = d3.sum(filtered, d => d.tracks);
+    const lineCount = new Set(filtered.map(d => d.cell_line)).size;
 
-    const observations = d3.sum(
-        filtered, d => d.observations
+    d3.select("#summary-line").text(
+        `${observations.toLocaleString()} observations · ` +
+        `${trackCount.toLocaleString()} tracks · ` +
+        `${lineCount} cell line${lineCount === 1 ? "" : "s"} · ` +
+        `${filtered.length} field${filtered.length === 1 ? "" : "s"}`
     );
-
-    const trackCount = d3.sum(
-        filtered, d => d.tracks
-    );
-
-    const lineCount = new Set(
-        filtered.map(d => d.cell_line)
-    ).size;
-
-    d3.select("#total-observations")
-        .text(observations.toLocaleString());
-
-    d3.select("#total-tracks")
-        .text(trackCount.toLocaleString());
-
-    d3.select("#total-cell-lines")
-        .text(lineCount);
-
-    d3.select("#total-fields")
-        .text(filtered.length);
 }
 
-// Movement comparison bar chart
+// ---------------------------------------------------------------------------
+// Step 1: cell line chips (filter + legend + mean displacement)
+// ---------------------------------------------------------------------------
 
-function drawBarChart() {
-    const container = d3.select("#bar-chart");
-
-    container.selectAll("*").remove();
-
+function drawCellLineChips() {
     const data = cellLines.map(line => {
-        const matchingFields = fields.filter(
-            d => d.cell_line === line
-        );
-
-        const totalDisplacement = d3.sum(
-            matchingFields, d => d.sum_displacement
-        );
-
-        const validSteps = d3.sum(
-            matchingFields, d => d.valid_steps
-        );
-
+        const matching = fields.filter(d => d.cell_line === line);
+        const steps = d3.sum(matching, d => d.valid_steps);
         return {
             cell_line: line,
-            mean: validSteps > 0
-                ? totalDisplacement / validSteps
-                : 0,
-            observations: d3.sum(
-                matchingFields, d => d.observations
-            )
+            mean: steps > 0 ? d3.sum(matching, d => d.sum_displacement) / steps : 0,
+            tracks: d3.sum(matching, d => d.tracks),
+            fields: matching.length
         };
     });
 
-    const width = 640;
-    const height = 320;
-
-    const margin = {
-        top: 25,
-        right: 20,
-        bottom: 50,
-        left: 65
-    };
-
-    const svg = container.append("svg")
-        .attr("viewBox", `0 0 ${width} ${height}`)
-        .attr("width", "100%")
-        .attr("role", "group")
-        .attr("aria-label", "Mean displacement by cell line");
-
-    const x = d3.scaleBand()
-        .domain(cellLines)
-        .range([margin.left, width - margin.right])
-        .padding(0.3);
-
-    const y = d3.scaleLinear()
-        .domain([0, d3.max(data, d => d.mean) * 1.15])
-        .nice()
-        .range([height - margin.bottom, margin.top]);
-
-    // Horizontal grid lines
-
-    svg.append("g")
-        .attr("class", "grid")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(
-            d3.axisLeft(y)
-                .ticks(6)
-                .tickSize(-(width - margin.left - margin.right))
-                .tickFormat("")
-        );
-
-    // X axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr(
-            "transform",
-            `translate(0,${height - margin.bottom})`
-        )
-        .call(d3.axisBottom(x));
-
-    // Y axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(d3.axisLeft(y).ticks(6));
-
-    // Y axis label
-
-    svg.append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -height / 2)
-        .attr("y", 15)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#94a3b8")
-        .attr("font-size", 12)
-        .text("Mean step displacement (px)");
-
-    // Draw bars
-
-    svg.selectAll("rect.bar")
-        .data(data)
-        .join("rect")
-        .attr("class", "bar")
-        .attr("x", d => x(d.cell_line))
-        .attr("y", d => y(d.mean))
-        .attr("width", x.bandwidth())
-        .attr("height", d => y(0) - y(d.mean))
-        .attr("rx", 5)
-        .attr("fill", d => colors[d.cell_line])
-        .attr("opacity", d =>
-            selectedCellLine === "all" ||
-            selectedCellLine === d.cell_line
-                ? 1 : 0.25
-        )
-        .attr("tabindex", 0)
-        .attr("role", "button")
-        .attr("aria-label", d =>
-            `Filter ${d.cell_line}, mean ${d.mean.toFixed(2)} pixels`
-        )
-        .style("cursor", "pointer")
-
-        .on("mouseenter", function(event, d) {
-            d3.select(this)
-                .attr("stroke", "#ffffff")
-                .attr("stroke-width", 1.5);
-
-            tooltip
-                .style("visibility", "visible")
-                .html(`
-                    <strong>${d.cell_line}</strong><br>
-                    Mean displacement: ${d.mean.toFixed(2)} px<br>
-                    Observations: ${d.observations.toLocaleString()}<br>
-                    Click to filter
-                `);
+    d3.select("#cell-line-chips")
+        .selectAll("button.chip")
+        .data(data, d => d.cell_line)
+        .join(enter => {
+            const chip = enter.append("button")
+                .attr("type", "button")
+                .attr("class", "chip");
+            chip.append("span").attr("class", "dot")
+                .style("background", d => colors[d.cell_line]);
+            chip.append("span").attr("class", "chip-name").text(d => d.cell_line);
+            chip.append("span").attr("class", "chip-value")
+                .text(d => `${d.mean.toFixed(1)} px`);
+            chip.attr("aria-label", d =>
+                `${d.cell_line}, mean step displacement ${d.mean.toFixed(2)} pixels`)
+                .on("click", (event, d) => selectCellLine(d.cell_line))
+                .on("mouseenter", (event, d) => showTooltip(event,
+                    `<strong style="color:${colors[d.cell_line]}">${d.cell_line}</strong><br>` +
+                    `Mean step displacement: ${d.mean.toFixed(2)} px<br>` +
+                    `${d.tracks.toLocaleString()} tracks in ${d.fields} fields<br>` +
+                    `<em>${selectedCellLine === d.cell_line ? "Click to show all lines" : "Click to filter"}</em>`))
+                .on("mousemove", moveTooltip)
+                .on("mouseleave", hideTooltip);
+            return chip;
         })
-
-        .on("mousemove", function(event) {
-            tooltip
-                .style("left", `${event.pageX + 15}px`)
-                .style("top", `${event.pageY + 15}px`);
-        })
-
-        .on("mouseleave", function() {
-            d3.select(this).attr("stroke", "none");
-            tooltip.style("visibility", "hidden");
-        })
-
-        .on("click", function(event, d) {
-            selectCellLine(d.cell_line);
-        })
-
-        .on("keydown", function(event, d) {
-            if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                selectCellLine(d.cell_line);
-            }
-        });
-
-    // Display values above bars
-
-    svg.selectAll(".bar-label")
-        .data(data)
-        .join("text")
-        .attr("class", "bar-label")
-        .attr("x", d => x(d.cell_line) + x.bandwidth() / 2)
-        .attr("y", d => y(d.mean) - 8)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#f1f5f9")
-        .attr("font-size", 13)
-        .text(d => d.mean.toFixed(2));
+        .style("--chip-color", d => colors[d.cell_line])
+        .classed("active", d => selectedCellLine === d.cell_line)
+        .classed("dimmed", d => selectedCellLine !== "all" && selectedCellLine !== d.cell_line)
+        .attr("aria-pressed", d => String(selectedCellLine === d.cell_line));
 }
-
-// Select or deselect a cell line by clicking a bar
 
 function selectCellLine(line) {
-    selectedCellLine =
-        selectedCellLine === line ? "all" : line;
-
+    selectedCellLine = selectedCellLine === line ? "all" : line;
     selectedField = "all";
-
-    d3.select("#cell-line")
-        .property("value", selectedCellLine);
-
-    tooltip.style("visibility", "hidden");
-
+    hideTooltip();
     updateFieldOptions();
     updateDashboard();
+    pulsePanel("panel-tracks");
 }
 
+// ---------------------------------------------------------------------------
+// Step 2: movement over time (line chart, synced with the animation)
+// ---------------------------------------------------------------------------
 
-// Movement over time line chart
+// Frame marker shared with the field explorer.
+let lineFrameMarker = null;
+
+function updateFrameMarker(frame) {
+    if (!lineFrameMarker) return;
+    const { x, group, min, max, left, right } = lineFrameMarker;
+    if (frame === null || frame === undefined || frame < min || frame > max) {
+        group.style("visibility", "hidden");
+        return;
+    }
+    const px = x(frame);
+    group.style("visibility", "visible").attr("transform", `translate(${px},0)`);
+    group.select("text")
+        .attr("text-anchor", px > right - 40 ? "end" : px < left + 40 ? "start" : "middle")
+        .text(`▶ ${frame}`);
+}
 
 function drawLineChart() {
     const container = d3.select("#line-chart");
     container.selectAll("*").remove();
+    lineFrameMarker = null;
 
     const filtered = frameData.filter(d =>
-        (selectedCellLine === "all" ||
-            d.cell_line === selectedCellLine) &&
-        (selectedField === "all" ||
-            d.field_key === selectedField) &&
+        (selectedCellLine === "all" || d.cell_line === selectedCellLine) &&
+        (selectedField === "all" || d.field_key === selectedField) &&
         d.valid_steps > 0 &&
         Number.isFinite(d.mean_displacement)
     );
 
     if (filtered.length === 0) {
-        container.append("span")
-            .attr("class", "placeholder")
+        container.append("span").attr("class", "placeholder")
             .text("No movement data available.");
         return;
     }
 
-    // Calculate field-balanced averages for each frame
-
+    // Field-balanced average for each cell line and frame.
     const grouped = d3.rollups(
         filtered,
         values => ({
@@ -343,106 +281,50 @@ function drawLineChart() {
 
     const series = grouped.map(([line, frames]) => {
         const frameMap = new Map(frames);
-
         return {
             cell_line: line,
-            values: d3.range(minFrame, maxFrame + 1)
-                .map(frame => ({
-                    frame: frame,
-                    mean: frameMap.get(frame)?.mean ?? null,
-                    fields: frameMap.get(frame)?.fields ?? 0
-                }))
+            values: d3.range(minFrame, maxFrame + 1).map(frame => ({
+                frame,
+                mean: frameMap.get(frame)?.mean ?? null,
+                fields: frameMap.get(frame)?.fields ?? 0
+            }))
         };
     });
 
-    const width = 640;
-    const height = 320;
+    const plot = container.append("div").attr("class", "plot");
+    const { width, height } = plotSize(plot);
+    const margin = { top: 16, right: 14, bottom: 34, left: 52 };
+    const left = margin.left, right = width - margin.right;
+    const top = margin.top, bottom = height - margin.bottom;
 
-    const margin = {
-        top: 25,
-        right: 20,
-        bottom: 50,
-        left: 65
-    };
-
-    const svg = container.append("svg")
-        .attr("viewBox", `0 0 ${width} ${height}`)
-        .attr("width", "100%")
-        .attr("role", "img")
-        .attr("aria-label", "Cell movement over time");
-
-    // Scales
+    const svg = makeSvg(plot, width, height, "Cell movement over time");
 
     const x = d3.scaleLinear()
         .domain([minFrame, Math.max(minFrame + 1, maxFrame)])
-        .range([margin.left, width - margin.right]);
-
-    const maximum = d3.max(
-        series.flatMap(d => d.values),
-        d => d.mean
-    );
-
+        .range([left, right]);
+    const maximum = d3.max(series.flatMap(d => d.values), d => d.mean);
     const y = d3.scaleLinear()
-        .domain([0, Math.max(1, maximum * 1.1)])
-        .nice()
-        .range([height - margin.bottom, margin.top]);
+        .domain([0, Math.max(1, maximum * 1.1)]).nice()
+        .range([bottom, top]);
 
-    // Horizontal grid lines
+    const xTicks = Math.max(3, Math.floor((right - left) / 70));
+    const yTicks = Math.max(3, Math.floor((bottom - top) / 40));
 
-    svg.append("g")
-        .attr("class", "grid")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(
-            d3.axisLeft(y)
-                .ticks(6)
-                .tickSize(-(width - margin.left - margin.right))
-                .tickFormat("")
-        );
+    svg.append("g").attr("class", "grid")
+        .attr("transform", `translate(${left},0)`)
+        .call(d3.axisLeft(y).ticks(yTicks).tickSize(-(right - left)).tickFormat(""));
 
-    // X axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr("transform",
-            `translate(0,${height - margin.bottom})`)
-        .call(d3.axisBottom(x).ticks(8).tickFormat(d3.format("d")));
-
-    // Y axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(d3.axisLeft(y).ticks(6));
-
-    // X axis label
-
-    svg.append("text")
-        .attr("x", (margin.left + width - margin.right) / 2)
-        .attr("y", height - 10)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#94a3b8")
-        .attr("font-size", 12)
-        .text("Frame");
-
-    // Y axis label
-
-    svg.append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -height / 2)
-        .attr("y", 15)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#94a3b8")
-        .attr("font-size", 12)
-        .text("Mean step displacement (px)");
-
-    // Line generator
+    addXYAxes(svg, x, y, {
+        left, right, top, bottom, height, xTicks, yTicks,
+        xLabel: "Frame",
+        yLabel: "Mean displacement (px)",
+        xFormat: d3.format("d")
+    });
 
     const lineGenerator = d3.line()
         .defined(d => Number.isFinite(d.mean))
         .x(d => x(d.frame))
         .y(d => y(d.mean));
-
-    // Draw each cell line
 
     svg.selectAll(".movement-line")
         .data(series)
@@ -450,51 +332,49 @@ function drawLineChart() {
         .attr("class", "movement-line")
         .attr("fill", "none")
         .attr("stroke", d => colors[d.cell_line])
-        .attr("stroke-width", 1.8)
+        .attr("stroke-width", 1.5)
         .attr("stroke-linejoin", "round")
         .attr("d", d => lineGenerator(d.values));
 
-    // Vertical hover indicator
+    // Animation frame marker (driven by the field explorer).
+    const markerGroup = svg.append("g")
+        .attr("class", "frame-marker")
+        .attr("pointer-events", "none")
+        .style("visibility", "hidden");
+    markerGroup.append("line").attr("y1", top).attr("y2", bottom);
+    markerGroup.append("text").attr("y", top - 4);
+    lineFrameMarker = { x, group: markerGroup, min: minFrame, max: maxFrame, left, right };
 
+    // Hover readout
     const hoverLine = svg.append("line")
-        .attr("y1", margin.top)
-        .attr("y2", height - margin.bottom)
+        .attr("y1", top).attr("y2", bottom)
         .attr("stroke", "#cbd5e1")
         .attr("stroke-dasharray", "4 4")
+        .attr("pointer-events", "none")
         .style("visibility", "hidden");
+    const hoverPoints = svg.append("g").attr("pointer-events", "none");
 
-    const hoverPoints = svg.append("g");
-
-    // Interactive hover area
+    function frameAt(event) {
+        const [mouseX] = d3.pointer(event, svg.node());
+        return Math.max(minFrame, Math.min(maxFrame, Math.round(x.invert(mouseX))));
+    }
 
     svg.append("rect")
-        .attr("x", margin.left)
-        .attr("y", margin.top)
-        .attr("width", width - margin.left - margin.right)
-        .attr("height", height - margin.top - margin.bottom)
+        .attr("x", left).attr("y", top)
+        .attr("width", right - left).attr("height", bottom - top)
         .attr("fill", "transparent")
-        .style("cursor", "crosshair")
-
+        .style("cursor", "pointer")
         .on("mousemove", function(event) {
-            const [mouseX] = d3.pointer(event, svg.node());
+            const frame = frameAt(event);
+            hoverLine.attr("x1", x(frame)).attr("x2", x(frame)).style("visibility", "visible");
 
-            const frame = Math.max(
-                minFrame,
-                Math.min(maxFrame, Math.round(x.invert(mouseX)))
-            );
-
-            hoverLine
-                .attr("x1", x(frame))
-                .attr("x2", x(frame))
-                .style("visibility", "visible");
-
-            const currentValues = series.map(d => ({
+            const current = series.map(d => ({
                 cell_line: d.cell_line,
                 ...d.values[frame - minFrame]
             })).filter(d => Number.isFinite(d.mean));
 
             hoverPoints.selectAll("circle")
-                .data(currentValues)
+                .data(current)
                 .join("circle")
                 .attr("cx", x(frame))
                 .attr("cy", d => y(d.mean))
@@ -504,733 +384,246 @@ function drawLineChart() {
                 .attr("stroke-width", 1);
 
             let content = `<strong>Frame ${frame}</strong><br>`;
-
-            currentValues.forEach(d => {
-                content += `
-                    <span style="color:${colors[d.cell_line]}">
-                        ${d.cell_line}
-                    </span>:
-                    ${d.mean.toFixed(2)} px
-                    (${d.fields} fields)<br>
-                `;
+            current.forEach(d => {
+                content += `<span style="color:${colors[d.cell_line]}">${d.cell_line}</span>: ` +
+                    `${d.mean.toFixed(2)} px (${d.fields} field${d.fields === 1 ? "" : "s"})<br>`;
             });
-
-            if (currentValues.length === 0) {
-                content += "No valid movement data";
-            }
-
-            tooltip
-                .style("visibility", "visible")
-                .style("left", `${event.pageX + 15}px`)
-                .style("top", `${event.pageY + 15}px`)
-                .html(content);
+            if (current.length === 0) content += "No valid movement data<br>";
+            content += "<em>Click to jump the animation here</em>";
+            showTooltip(event, content);
         })
-
         .on("mouseleave", function() {
             hoverLine.style("visibility", "hidden");
             hoverPoints.selectAll("circle").remove();
-            tooltip.style("visibility", "hidden");
+            hideTooltip();
+        })
+        .on("click", function(event) {
+            setFieldFrame(frameAt(event));
         });
+
+    updateFrameMarker(fieldExplorerView ? fieldExplorerView.frame : null);
 }
 
-
-// Track selection state
-
-let selectedTrack = null;
-let selectedTrackKeys = null;
-
-// Return tracks matching the current filters
-
-function getFilteredTracks() {
-    return tracks.filter(d =>
-        (selectedCellLine === "all" ||
-            d.cell_line === selectedCellLine) &&
-        (selectedField === "all" ||
-            d.field_key === selectedField) &&
-        Number.isFinite(d.mean_displacement) &&
-        d.valid_steps > 0
-    );
-}
-
-// Individual track scatterplot
+// ---------------------------------------------------------------------------
+// Step 3: track scatterplot (density toggle lives in density-mode.js)
+// ---------------------------------------------------------------------------
 
 function drawScatterChart() {
-
     const container = d3.select("#scatter-chart");
-
     container.selectAll("*").remove();
-    container.style("flex-direction", "column");
-
-    selectedTrack = null;
-    selectedTrackKeys = null;
-
-    d3.select("#track-details").html("");
+    refreshTrackHighlight = null;
 
     const data = getFilteredTracks();
-
     if (data.length === 0) {
-        container.append("span")
-            .attr("class", "placeholder")
+        container.append("span").attr("class", "placeholder")
             .text("No tracks available.");
         return;
     }
 
-    const width = 1100;
-    const height = 420;
+    const plot = container.append("div").attr("class", "plot");
+    const status = container.append("div").attr("class", "chart-status");
 
-    const margin = {
-        top: 20,
-        right: 30,
-        bottom: 55,
-        left: 70
-    };
+    const { width, height } = plotSize(plot);
+    const margin = { top: 10, right: 14, bottom: 38, left: 52 };
+    const left = margin.left, right = width - margin.right;
+    const top = margin.top, bottom = height - margin.bottom;
 
-    const svg = container.append("svg")
-        .attr("viewBox", `0 0 ${width} ${height}`)
-        .attr("width", "100%")
-        .attr("role", "group")
-        .attr("aria-label", "Interactive cell track scatterplot");
+    const svg = makeSvg(plot, width, height, "Interactive cell track scatterplot");
 
-    // Keep consistent scales across filters
-
+    // Consistent scales across filters, so positions are comparable.
     const x = d3.scaleLinear()
-        .domain([0, d3.max(tracks, d => d.duration)])
-        .nice()
-        .range([margin.left, width - margin.right]);
-
+        .domain([0, d3.max(tracks, d => d.duration)]).nice()
+        .range([left, right]);
     const y = d3.scaleLinear()
-        .domain([0, d3.max(tracks, d => d.mean_displacement)])
-        .nice()
-        .range([height - margin.bottom, margin.top]);
+        .domain([0, d3.max(tracks, d => d.mean_displacement)]).nice()
+        .range([bottom, top]);
 
-    // Horizontal grid lines
+    const xTicks = Math.max(3, Math.floor((right - left) / 80));
+    const yTicks = Math.max(3, Math.floor((bottom - top) / 45));
 
-    svg.append("g")
-        .attr("class", "grid")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(
-            d3.axisLeft(y)
-                .ticks(7)
-                .tickSize(-(width - margin.left - margin.right))
-                .tickFormat("")
-        );
+    svg.append("g").attr("class", "grid")
+        .attr("transform", `translate(${left},0)`)
+        .call(d3.axisLeft(y).ticks(yTicks).tickSize(-(right - left)).tickFormat(""));
+    svg.append("g").attr("class", "grid")
+        .attr("transform", `translate(0,${bottom})`)
+        .call(d3.axisBottom(x).ticks(xTicks).tickSize(-(bottom - top)).tickFormat(""));
 
-    // Vertical grid lines
+    addXYAxes(svg, x, y, {
+        left, right, top, bottom, height, xTicks, yTicks,
+        xLabel: "Track duration (frames)",
+        yLabel: "Mean step displacement (px)"
+    });
 
-    svg.append("g")
-        .attr("class", "grid")
-        .attr("transform",
-            `translate(0,${height - margin.bottom})`)
-        .call(
-            d3.axisBottom(x)
-                .ticks(10)
-                .tickSize(-(height - margin.top - margin.bottom))
-                .tickFormat("")
-        );
-
-    // X axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr("transform",
-            `translate(0,${height - margin.bottom})`)
-        .call(d3.axisBottom(x).ticks(10));
-
-    // Y axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(d3.axisLeft(y).ticks(7));
-
-    // X axis label
-
-    svg.append("text")
-        .attr("x", (margin.left + width - margin.right) / 2)
-        .attr("y", height - 12)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#94a3b8")
-        .attr("font-size", 13)
-        .text("Track duration (frames)");
-
-    // Y axis label
-
-    svg.append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -height / 2)
-        .attr("y", 18)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#94a3b8")
-        .attr("font-size", 13)
-        .text("Mean step displacement (px)");
-
-    // Draw individual tracks
+    const pointRadius = width < 500 ? 2.6 : 3.2;
 
     const points = svg.append("g")
+        .attr("pointer-events", "none")
         .selectAll("circle")
         .data(data, d => d.track_key)
         .join("circle")
         .attr("cx", d => x(d.duration))
         .attr("cy", d => y(d.mean_displacement))
-        .attr("r", 3.5)
-        .attr("fill", d => colors[d.cell_line])
-        .attr("opacity", 0.45)
-        .attr("pointer-events", "none");
+        .attr("fill", d => colors[d.cell_line]);
 
-    // Spatial index for efficient nearest-point lookup
+    function updatePointStyles() {
+        const key = selectedTrack?.track_key;
+        points
+            .attr("r", d => d.track_key === key ? pointRadius * 2 : pointRadius)
+            .attr("opacity", d => key === undefined ? 0.45 : d.track_key === key ? 1 : 0.25)
+            .attr("stroke", d => d.track_key === key ? "#ffffff" : "none")
+            .attr("stroke-width", 2);
+        // Draw the selected track on top.
+        points.filter(d => d.track_key === key).raise();
 
+        status.text(selectedTrack
+            ? `Following ${selectedTrack.cell_line} · ${selectedTrack.field} · Track ${selectedTrack.track_id} in ④`
+            : `${data.length.toLocaleString()} tracks · click one to follow it in ④`);
+    }
+    refreshTrackHighlight = updatePointStyles;
+    updatePointStyles();
+
+    // Nearest-point lookup so small dots are easy to hit.
     const pointIndex = d3.quadtree()
         .x(d => x(d.duration))
         .y(d => y(d.mean_displacement))
         .addAll(data);
 
-    // Display selection status
-
-    const status = container.append("div")
-        .attr("class", "scatter-status")
-        .text(`${data.length.toLocaleString()} tracks displayed`);
-
-    // Highlight selected tracks
-
-    function updatePointStyles() {
-        points
-            .attr("opacity", d => {
-                if (selectedTrack?.track_key === d.track_key) {
-                    return 1;
-                }
-
-                if (selectedTrackKeys === null) {
-                    return 0.45;
-                }
-
-                return selectedTrackKeys.has(d.track_key)
-                    ? 0.95 : 0.07;
-            })
-            .attr("r", d =>
-                selectedTrack?.track_key === d.track_key
-                    ? 6 : 3.5
-            )
-            .attr("stroke", d =>
-                selectedTrack?.track_key === d.track_key
-                    ? "#ffffff" : "none"
-            )
-            .attr("stroke-width", 2);
-    }
-
-    // Rectangular brush selection
-
-    let brushing = false;
-
-    const brush = d3.brush()
-        .extent([
-            [margin.left, margin.top],
-            [width - margin.right, height - margin.bottom]
-        ])
-
-        .on("start", function() {
-            brushing = true;
-            tooltip.style("visibility", "hidden");
-        })
-
-        .on("brush end", function(event) {
-            const selection = event.selection;
-
-            if (selection) {
-                const [[x0, y0], [x1, y1]] = selection;
-
-                const matching = data.filter(d =>
-                    x(d.duration) >= x0 &&
-                    x(d.duration) <= x1 &&
-                    y(d.mean_displacement) >= y0 &&
-                    y(d.mean_displacement) <= y1
-                );
-
-                selectedTrackKeys = new Set(
-                    matching.map(d => d.track_key)
-                );
-
-                status.text(
-                    `${matching.length.toLocaleString()} of ` +
-                    `${data.length.toLocaleString()} tracks selected`
-                );
-            } else {
-                selectedTrackKeys = null;
-
-                status.text(
-                    `${data.length.toLocaleString()} tracks displayed`
-                );
-            }
-
-            updatePointStyles();
-
-            if (event.type === "end") {
-                brushing = false;
-                drawHistogram();
-            }
-        });
-
-    const brushGroup = svg.append("g")
-        .attr("class", "track-brush")
-        .call(brush);
-
-    brushGroup.select(".selection")
-        .attr("fill", "#38bdf8")
-        .attr("fill-opacity", 0.12)
-        .attr("stroke", "#38bdf8")
-        .attr("stroke-width", 1.5);
-
-    // Hover indicator
-
     const hoverPoint = svg.append("circle")
-        .attr("r", 6)
+        .attr("r", pointRadius * 2)
         .attr("fill", "none")
         .attr("stroke", "#ffffff")
         .attr("stroke-width", 1.5)
         .attr("pointer-events", "none")
         .style("visibility", "hidden");
 
-    // Hover over the nearest track
-
-    svg.on("mousemove", function(event) {
-        if (brushing) {
-            hoverPoint.style("visibility", "hidden");
-            return;
-        }
-
-        const [mx, my] = d3.pointer(event, svg.node());
-
-        const nearest = pointIndex.find(mx, my, 12);
-
-        if (!nearest) {
-            tooltip.style("visibility", "hidden");
-            hoverPoint.style("visibility", "hidden");
-            return;
-        }
-
-        hoverPoint
-            .attr("cx", x(nearest.duration))
-            .attr("cy", y(nearest.mean_displacement))
-            .style("visibility", "visible");
-
-        tooltip
-            .style("visibility", "visible")
-            .style("left", `${event.pageX + 15}px`)
-            .style("top", `${event.pageY + 15}px`)
-            .html(`
-                <strong style="color:${colors[nearest.cell_line]}">
-                    ${nearest.cell_line}
-                </strong><br>
-                Field: ${nearest.field}<br>
-                Track ID: ${nearest.track_id}<br>
-                Start frame: ${nearest.start_frame}<br>
-                End frame: ${nearest.end_frame}<br>
-                Duration: ${nearest.duration} frames<br>
-                Mean displacement:
-                    ${nearest.mean_displacement.toFixed(2)} px<br>
-                Divisions: ${nearest.divisions}<br>
-                <em>Click to inspect track</em>
-            `);
-    });
-
-    svg.on("mouseleave", function() {
-        tooltip.style("visibility", "hidden");
-        hoverPoint.style("visibility", "hidden");
-    });
-
-    // Select an individual track
-
-    svg.on("click", function(event) {
-        const [mx, my] = d3.pointer(event, svg.node());
-
-        const nearest = pointIndex.find(mx, my, 12);
-
-        if (!nearest) return;
-
-        selectedTrack = nearest;
-
-        updatePointStyles();
-        showTrackDetails(nearest);
-    });
-}
-
-// Display selected track information
-
-function showTrackDetails(track) {
-    d3.select("#track-details")
-        .html(`
-            <div class="track-info">
-                <strong style="color:${colors[track.cell_line]}">
-                    ${track.cell_line} — Track ${track.track_id}
-                </strong>
-
-                <div>Field: ${track.field}</div>
-                <div>
-                    Frames: ${track.start_frame}–${track.end_frame}
-                </div>
-                <div>Duration: ${track.duration} frames</div>
-                <div>
-                    Observations: ${track.observations}
-                </div>
-                <div>
-                    Mean displacement:
-                    ${track.mean_displacement.toFixed(2)} px
-                </div>
-                <div>Divisions: ${track.divisions}</div>
-            </div>
-        `);
-    drawFieldExplorer(track);
-}
-
-
-// Movement distribution histogram
-
-function drawHistogram() {
-    const container = d3.select("#histogram-chart");
-
-    container.selectAll("*").remove();
-    container.style("flex-direction", "column");
-
-    const allFilteredTracks = getFilteredTracks();
-
-    const data = allFilteredTracks.filter(d =>
-        selectedTrackKeys === null ||
-        selectedTrackKeys.has(d.track_key)
-    );
-
-    if (allFilteredTracks.length === 0) {
-        container.append("span")
-            .attr("class", "placeholder")
-            .text("No movement data available.");
-        return;
-    }
-
-    const width = 640;
-    const height = 320;
-
-    const margin = {
-        top: 25,
-        right: 20,
-        bottom: 50,
-        left: 65
-    };
-
-    const svg = container.append("svg")
-        .attr("viewBox", `0 0 ${width} ${height}`)
-        .attr("width", "100%")
-        .attr("role", "img")
-        .attr("aria-label", "Distribution of mean track displacement");
-
-    // Keep displacement scale consistent across filters
-
-    const x = d3.scaleLinear()
-        .domain([
-            0,
-            d3.max(tracks, d => d.mean_displacement)
-        ])
-        .nice()
-        .range([margin.left, width - margin.right]);
-
-    // Create histogram bins
-
-    const binGenerator = d3.bin()
-        .value(d => d.mean_displacement)
-        .domain(x.domain())
-        .thresholds(x.ticks(25));
-
-    const allBins = binGenerator(allFilteredTracks);
-    const selectedBins = binGenerator(data);
-
-    // Count tracks from each cell line in every bin
-
-    const histogramData = selectedBins.map(bin => {
-        const result = {
-            x0: bin.x0,
-            x1: bin.x1,
-            total: bin.length
-        };
-
-        cellLines.forEach(line => {
-            result[line] = bin.filter(
-                d => d.cell_line === line
-            ).length;
-        });
-
-        return result;
-    });
-
-    // Stack counts by cell line
-
-    const stackedData = d3.stack()
-        .keys(cellLines)(histogramData);
-
-    const y = d3.scaleLinear()
-        .domain([
-            0,
-            Math.max(1, d3.max(allBins, d => d.length))
-        ])
-        .nice()
-        .range([height - margin.bottom, margin.top]);
-
-    // Horizontal grid lines
-
-    svg.append("g")
-        .attr("class", "grid")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(
-            d3.axisLeft(y)
-                .ticks(6)
-                .tickSize(
-                    -(width - margin.left - margin.right)
-                )
-                .tickFormat("")
-        );
-
-    // X axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr("transform",
-            `translate(0,${height - margin.bottom})`)
-        .call(d3.axisBottom(x).ticks(8));
-
-    // Y axis
-
-    svg.append("g")
-        .attr("class", "axis")
-        .attr("transform", `translate(${margin.left},0)`)
-        .call(
-            d3.axisLeft(y)
-                .ticks(6)
-                .tickFormat(d3.format("d"))
-        );
-
-    // X axis label
-
-    svg.append("text")
-        .attr("x", (margin.left + width - margin.right) / 2)
-        .attr("y", height - 10)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#94a3b8")
-        .attr("font-size", 12)
-        .text("Mean step displacement (px)");
-
-    // Y axis label
-
-    svg.append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -height / 2)
-        .attr("y", 15)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#94a3b8")
-        .attr("font-size", 12)
-        .text("Number of tracks");
-
-    // Show the original distribution behind a brush selection
-
-    if (selectedTrackKeys !== null) {
-        svg.append("g")
-            .selectAll("rect")
-            .data(allBins)
-            .join("rect")
-            .attr("x", d => x(d.x0) + 1)
-            .attr("y", d => y(d.length))
-            .attr("width", d =>
-                Math.max(0, x(d.x1) - x(d.x0) - 2)
-            )
-            .attr("height", d => y(0) - y(d.length))
-            .attr("fill", "#64748b")
-            .attr("opacity", 0.25);
-    }
-
-    // Draw stacked histogram bars
-
-    svg.append("g")
-        .selectAll("g")
-        .data(stackedData)
-        .join("g")
-        .attr("fill", d => colors[d.key])
-
-        .selectAll("rect")
-        .data(d => d)
-        .join("rect")
-        .attr("x", d => x(d.data.x0) + 1)
-        .attr("y", d => y(d[1]))
-        .attr("width", d =>
-            Math.max(
-                0,
-                x(d.data.x1) - x(d.data.x0) - 2
-            )
-        )
-        .attr("height", d => y(d[0]) - y(d[1]))
-        .attr("opacity", 0.9);
-
-        // Highlight small histogram selections
-
-    if (selectedTrackKeys !== null) {
-        const smallBins = histogramData.filter(d =>
-            d.total > 0 &&
-            y(0) - y(d.total) < 10
-        );
-
-        svg.append("g")
-            .attr("pointer-events", "none")
-            .selectAll("circle")
-            .data(smallBins)
-            .join("circle")
-            .attr("cx", d => x((d.x0 + d.x1) / 2))
-            .attr("cy", d => y(d.total))
-            .attr("r", 3.5)
-            .attr("fill", "#fbbf24")
-            .attr("stroke", "#ffffff")
-            .attr("stroke-width", 1);
-
-        svg.append("g")
-            .attr("pointer-events", "none")
-            .selectAll("text")
-            .data(smallBins)
-            .join("text")
-            .attr("x", d => x((d.x0 + d.x1) / 2))
-            .attr("y", d => y(d.total) - 9)
-            .attr("text-anchor", "middle")
-            .attr("fill", "#fbbf24")
-            .attr("font-size", 12)
-            .attr("font-weight", "bold")
-            .text(d => d.total);
-    }
-
-    // Invisible hover regions for each histogram bin
-
-    svg.append("g")
-        .selectAll("rect")
-        .data(histogramData)
-        .join("rect")
-        .attr("x", d => x(d.x0))
-        .attr("y", margin.top)
-        .attr("width", d => x(d.x1) - x(d.x0))
-        .attr("height",
-            height - margin.top - margin.bottom)
+    // Transparent hit area over the plot.
+    svg.append("rect")
+        .attr("x", left).attr("y", top)
+        .attr("width", right - left).attr("height", bottom - top)
         .attr("fill", "transparent")
-        .style("cursor", "crosshair")
-
-        .on("mouseenter", function(event, d) {
-            d3.select(this)
-                .attr("fill", "#ffffff")
-                .attr("fill-opacity", 0.06);
-
-            let content = `
-                <strong>
-                    ${d.x0.toFixed(1)}–${d.x1.toFixed(1)} px
-                </strong><br>
-                Total tracks: ${d.total.toLocaleString()}<br>
-            `;
-
-            cellLines.forEach(line => {
-                content += `
-                    <span style="color:${colors[line]}">
-                        ${line}
-                    </span>:
-                    ${d[line].toLocaleString()}<br>
-                `;
-            });
-
-            tooltip
-                .style("visibility", "visible")
-                .html(content);
-        })
-
         .on("mousemove", function(event) {
-            tooltip
-                .style("left", `${event.pageX + 15}px`)
-                .style("top", `${event.pageY + 15}px`);
+            const [mx, my] = d3.pointer(event, svg.node());
+            const nearest = pointIndex.find(mx, my, 12);
+            if (!nearest) {
+                hideTooltip();
+                hoverPoint.style("visibility", "hidden");
+                d3.select(this).style("cursor", "default");
+                return;
+            }
+            d3.select(this).style("cursor", "pointer");
+            hoverPoint
+                .attr("cx", x(nearest.duration))
+                .attr("cy", y(nearest.mean_displacement))
+                .style("visibility", "visible");
+            showTooltip(event, `
+                <strong style="color:${colors[nearest.cell_line]}">${nearest.cell_line}</strong><br>
+                Field: ${nearest.field} · Track ${nearest.track_id}<br>
+                Frames ${nearest.start_frame}–${nearest.end_frame} (${nearest.duration})<br>
+                Mean displacement: ${nearest.mean_displacement.toFixed(2)} px<br>
+                Divisions: ${nearest.divisions}<br>
+                <em>Click to follow this track</em>
+            `);
         })
-
         .on("mouseleave", function() {
-            d3.select(this)
-                .attr("fill", "transparent");
-
-            tooltip.style("visibility", "hidden");
+            hideTooltip();
+            hoverPoint.style("visibility", "hidden");
+        })
+        .on("click", function(event) {
+            const [mx, my] = d3.pointer(event, svg.node());
+            const nearest = pointIndex.find(mx, my, 12);
+            if (nearest) selectTrack(nearest);
         });
-
-    // Display histogram selection status
-
-    const status = container.append("div")
-        .attr("class", "histogram-status");
-
-    if (selectedTrackKeys !== null) {
-        status.text(
-            `${data.length.toLocaleString()} of ` +
-            `${allFilteredTracks.length.toLocaleString()} ` +
-            `tracks selected`
-        );
-
-        container.append("div")
-            .attr("class", "histogram-context")
-            .text("Gray bars show the original distribution.");
-    } else {
-        status.text(
-            `${data.length.toLocaleString()} tracks displayed`
-        );
-    }
 }
 
-// Refresh dashboard
+// Follow one track: highlight it and animate its field from the track's start.
+function selectTrack(track) {
+    selectedTrack = track;
+    hideTooltip();
+    if (refreshTrackHighlight) refreshTrackHighlight();
+    drawFieldExplorer({ track, autoplay: true });
+    pulsePanel("panel-field");
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard refresh and controls
+// ---------------------------------------------------------------------------
 
 function updateDashboard() {
-    tooltip.style("visibility", "hidden");
+    hideTooltip();
+    selectedTrack = null;
 
-    updateStatistics();
-    drawBarChart();
+    updateSummary();
+    drawCellLineChips();
     drawLineChart();
     drawTrackExplorer();
-    drawHistogram();
-    drawFieldExplorer();
+    drawFieldExplorer({ autoplay: true });
 }
 
-// Cell line dropdown
+// Redraw at the new size without losing the current selection or frame.
+function redrawForResize() {
+    if (!fields.length) return;
+    hideTooltip();
+    drawLineChart();
+    drawTrackExplorer();
+    refreshFieldExplorer();
+}
 
-d3.select("#cell-line").on("change", function() {
-    selectedCellLine = this.value;
-    selectedField = "all";
-
-    updateFieldOptions();
-    updateDashboard();
-});
-
-// Field dropdown
+// Watch the dashboard itself (not just the window), so charts also refit
+// when the header wraps or the layout settles after loading.
+let resizeTimer = null;
+let lastDashboardSize = "";
+new ResizeObserver(entries => {
+    const { width, height } = entries[0].contentRect;
+    const size = `${Math.round(width)}x${Math.round(height)}`;
+    if (size === lastDashboardSize) return;
+    const firstObservation = lastDashboardSize === "";
+    lastDashboardSize = size;
+    if (firstObservation) return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(redrawForResize, 150);
+}).observe(document.querySelector(".dashboard"));
 
 d3.select("#field").on("change", function() {
     selectedField = this.value;
 
     if (selectedField !== "all") {
-        const field = fields.find(
-            d => d.field_key === selectedField
-        );
-
-        if (field) {
-            selectedCellLine = field.cell_line;
-
-            d3.select("#cell-line")
-                .property("value", selectedCellLine);
-        }
+        const field = fields.find(d => d.field_key === selectedField);
+        if (field) selectedCellLine = field.cell_line;
     }
 
     updateFieldOptions();
     updateDashboard();
 });
 
-// Reset filters
-
 d3.select("#reset-filters").on("click", function() {
     selectedCellLine = "all";
     selectedField = "all";
-
-    d3.select("#cell-line")
-        .property("value", "all");
-
     updateFieldOptions();
     updateDashboard();
 });
 
-// Initialize application
+// "About the data" popover
+const infoButton = d3.select("#info-button");
+const infoPopover = d3.select("#info-popover");
+
+function setInfoOpen(open) {
+    infoPopover.property("hidden", !open);
+    infoButton.attr("aria-expanded", String(open));
+}
+
+infoButton.on("click", event => {
+    event.stopPropagation();
+    setInfoOpen(infoPopover.property("hidden"));
+});
+
+document.addEventListener("click", event => {
+    if (!infoPopover.property("hidden") && !infoPopover.node().contains(event.target)) {
+        setInfoOpen(false);
+    }
+});
+
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape") setInfoOpen(false);
+});
 
 loadData();

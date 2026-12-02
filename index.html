@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7,7 +6,7 @@
     <title>CellScope | Cell Behavior Explorer</title>
 
     <link rel="stylesheet" href="style.css">
-    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
     <script src="scripts/field-explorer.js" defer></script>
     <script src="scripts/density-mode.js" defer></script>
     <script src="script.js" defer></script>
@@ -15,178 +14,91 @@
 
 <body>
 
-    <header>
+    <!-- Header: branding and credits only -->
+    <header class="topbar">
         <div class="branding">
             <h1>Cell<span>Scope</span></h1>
             <p>Interactive Cell Behavior Explorer</p>
         </div>
 
-        <div class="course-label">
-            Clemson University | CPSC 4030
+        <div class="credits">
+            <p>CPSC 4030 Data Visualization · Clemson University · 2026</p>
+            <p>Anthony Frialde · Life Rouby · Devon Dominick</p>
         </div>
     </header>
 
-    <main>
+    <!-- Single-screen dashboard -->
+    <main class="dashboard">
 
-        <section class="intro">
-            <h2>Cell Movement Analysis</h2>
-            <p>
-                Explore cell movement across different cell lines,
-                compare movement patterns over time, and investigate
-                individual cell tracks using ground truth annotations.
-            </p>
-        </section>
-
-        <!-- Dashboard filters -->
-        <section class="filters">
-
-            <div class="filter-group">
-                <label for="cell-line">Cell Line</label>
-                <select id="cell-line">
-                    <option value="all">All Cell Lines</option>
-                    <option value="HEK293T">HEK293T</option>
-                    <option value="MCF10A">MCF10A</option>
-                    <option value="MDA-MB-231">MDA-MB-231</option>
-                    <option value="U87">U87</option>
-                </select>
+        <!-- Step 1: all filters live here -->
+        <section class="panel panel-chips" id="panel-chips">
+            <div class="filters-heading">
+                <h3><span class="step">1</span>Choose a cell line</h3>
+                <button id="info-button" type="button" class="info-button"
+                        aria-expanded="false" aria-controls="info-popover">
+                    <span class="info-icon" aria-hidden="true">i</span>About the data
+                </button>
             </div>
 
-            <div class="filter-group">
-                <label for="field">Field of View</label>
-                <select id="field">
-                    <option value="all">All Fields</option>
-                </select>
-            </div>
+            <div id="cell-line-chips" class="chips" role="group"
+                 aria-label="Filter by cell line. Values show mean step displacement in pixels."></div>
 
-            <button id="reset-filters">Reset Filters</button>
-
-        </section>
-
-        <!-- Summary statistics -->
-        <section class="statistics">
-
-            <div class="stat-card">
-                <p>Cell Observations</p>
-                <h2 id="total-observations">229,890</h2>
-            </div>
-
-            <div class="stat-card">
-                <p>Cell Tracks</p>
-                <h2 id="total-tracks">3,230</h2>
-            </div>
-
-            <div class="stat-card">
-                <p>Cell Lines</p>
-                <h2 id="total-cell-lines">4</h2>
-            </div>
-
-            <div class="stat-card">
-                <p>Fields of View</p>
-                <h2 id="total-fields">25</h2>
-            </div>
-
-        </section>
-
-        <!-- Shared color legend -->
-        <section class="legend">
-            <div><span class="dot hek"></span>HEK293T</div>
-            <div><span class="dot mcf"></span>MCF10A</div>
-            <div><span class="dot mda"></span>MDA-MB-231</div>
-            <div><span class="dot u87"></span>U87</div>
-        </section>
-
-        <!-- Dashboard visualizations -->
-        <section class="dashboard">
-
-            <article class="panel">
-                <h3>Movement by Cell Line</h3>
-                <p>Compare overall mean step displacement. Select a bar to filter the dashboard.</p>
-
-                <div id="bar-chart" class="chart">
-                    <span class="placeholder">Bar chart</span>
+            <div class="filters-footer">
+                <div class="filter-controls">
+                    <label for="field">Field</label>
+                    <select id="field">
+                        <option value="all">All fields</option>
+                    </select>
+                    <button id="reset-filters" type="button">Reset</button>
                 </div>
-            </article>
+                <p id="summary-line" class="summary-line"></p>
+            </div>
 
-            <article class="panel">
-                <h3>Movement Over Time</h3>
-                <p>Compare field-balanced mean displacement across recorded frames. Hover to inspect movement values.</p>
-
-                <div id="line-chart" class="chart">
-                    <span class="placeholder">Line chart</span>
-                </div>
-            </article>
-
-            <article class="panel full-width">
-                <div class="panel-heading">
-                    <div>
-                        <h3>Individual Track Explorer</h3>
-                        <p>
-                        Compare track duration and mean displacement.
-                        Drag to select a region or click a point to inspect its track.
-                    </p>
-                    </div>
-
-                    <div class="chart-controls">
-                        <button id="scatter-mode" class="active">
-                            Scatter
-                        </button>
-                        <button id="density-mode">
-                            Density
-                        </button>
-                    </div>
-                </div>
-
-                <div id="scatter-chart" class="chart large-chart">
-                    <span class="placeholder">Track scatterplot</span>
-                </div>
-            </article>
-
-            <article class="panel">
-                <h3>Movement Distribution</h3>
+            <div id="info-popover" class="info-popover" hidden>
+                <h3>About the Data</h3>
                 <p>
-                Compare the distribution of mean track displacement.
-                Brush the scatterplot to explore selected tracks.
+                    Ground truth annotations from 25 fields of view across four
+                    cell lines. Displacement is measured in pixels per observed
+                    step; missing movement values are excluded. Frame numbers are
+                    not elapsed physical time.
                 </p>
-
-                <div id="histogram-chart" class="chart">
-                    <span class="placeholder">Histogram</span>
-                </div>
-            </article>
-
-            <article class="panel">
-                <h3>Field of View Explorer</h3>
                 <p>
-                    Explore spatial cell positions over time.
-                    Select a field, click a scatterplot point,
-                    or inspect a track from a density bin.
+                    Chip values show each cell line's mean step displacement.
                 </p>
+            </div>
+        </section>
 
-                <div id="trajectory-chart" class="chart">
-                    <span class="placeholder">
-                        Select a field of view or individual track.
-                    </span>
+        <article class="panel panel-line" id="panel-line">
+            <div class="panel-heading">
+                <h3><span class="step">2</span>Movement over time</h3>
+                <p>Mean step displacement per frame. Click to jump the animation to a frame.</p>
+            </div>
+            <div id="line-chart" class="chart"></div>
+        </article>
+
+        <article class="panel panel-tracks" id="panel-tracks">
+            <div class="panel-heading">
+                <div>
+                    <h3><span class="step">3</span>Pick a track</h3>
+                    <p>Duration vs. mean displacement. Click a track to follow it.</p>
                 </div>
+                <div class="chart-controls">
+                    <button id="scatter-mode" type="button" class="active">Scatter</button>
+                    <button id="density-mode" type="button">Density</button>
+                </div>
+            </div>
+            <div id="scatter-chart" class="chart"></div>
+        </article>
 
-                <div id="track-details"></div>
-            </article>
-
-        </section>
-
-        <section class="data-note">
-            <h3>About the Data</h3>
-            <p>
-                This dashboard uses ground truth annotations from
-                25 fields across four cell lines. Displacement is
-                measured in pixels per observed step. Missing movement
-                values are excluded from displacement calculations.
-            </p>
-        </section>
+        <article class="panel panel-field" id="panel-field">
+            <div class="panel-heading">
+                <h3><span class="step">4</span>Watch cells move</h3>
+                <p>Annotated cell centers in one field of view, frame by frame.</p>
+            </div>
+            <div id="trajectory-chart" class="chart"></div>
+        </article>
 
     </main>
-
-    <footer>
-        <p>CellScope | CPSC 4030 Data Visualization Project | 2026</p>
-    </footer>
 
     <div id="tooltip" role="tooltip"></div>
 
