@@ -156,7 +156,7 @@ Alternatively, the application can be accessed through the live GitHub Pages web
 
 ## Project Demonstration
 
-[Watch the project demonstration](INSERT_VIDEO_LINK_HERE)
+[Watch the project demonstration](https://www.loom.com/share/ffdc4373d7934082be7f854ec2708a3f)
 
 ## Team Members
 
