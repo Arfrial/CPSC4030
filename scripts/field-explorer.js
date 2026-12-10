@@ -70,7 +70,7 @@ function defaultFieldKey() {
     return candidate ? candidate.field_key : null;
 }
 
-async function drawFieldExplorer({ track = null, autoplay = true, frame = null } = {}) {
+async function drawFieldExplorer({ track = null, autoplay = false, frame = null } = {}) {
     stopFieldPlayback();
     hideTooltip();
     const request = ++fieldExplorerRequest;

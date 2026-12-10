@@ -62,10 +62,13 @@ function drawDensityChart() {
         .property("disabled", true);
     trackPicker.append("option").attr("value", "").text("Click a hexagon first…");
 
-    const status = container.append("div").attr("class", "chart-status");
+    const status = container.append("div")
+    .attr("class", "chart-status")
+    .style("display", "none");
 
-    const { width, height } = plotSize(plot);
-    const margin = { top: 10, right: 14, bottom: 38, left: 52 };
+    const width = plot.node().clientWidth;
+    const height = plot.node().clientHeight;
+    const margin = { top: 20, right: 14, bottom: 46, left: 52 };
     const right = width - margin.right, bottom = height - margin.bottom;
     const radius = Math.max(7, Math.min(14, width / 70));
     const x = d3.scaleLinear()
@@ -117,6 +120,7 @@ function drawDensityChart() {
         xTicks, yTicks,
         xLabel: "Track duration (frames)",
         yLabel: "Mean step displacement (px)"
+
     });
 
     legend.append("span").text(maxCount > 1 ? "Tracks per bin (log scale)" : "1 track per occupied bin");

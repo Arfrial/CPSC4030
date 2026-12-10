@@ -556,7 +556,7 @@ function updateDashboard() {
     drawCellLineChips();
     drawLineChart();
     drawTrackExplorer();
-    drawFieldExplorer({ autoplay: true });
+    drawFieldExplorer({ autoplay: false });
 }
 
 // Redraw at the new size without losing the current selection or frame.
