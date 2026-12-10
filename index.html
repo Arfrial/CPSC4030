@@ -15,17 +15,32 @@
 <body>
 
     <!-- Header: branding and credits only -->
-    <header class="topbar">
-        <div class="branding">
-            <h1>Cell<span>Scope</span></h1>
-            <p>Interactive Cell Behavior Explorer</p>
+<header class="topbar">
+    <div class="branding">
+        <h1>Cell<span>Scope</span></h1>
+        <p>Interactive Cell Behavior Explorer</p>
+    </div>
+
+    <div class="header-right">
+        <div class="header-actions">
+            <button id="screencast-button" class="header-link screencast-link" type="button">
+                ▶ Screencast
+            </button>
+
+            <a class="header-link"
+               href="https://github.com/Arfrial/CPSC4030"
+               target="_blank"
+               rel="noopener noreferrer">
+                GitHub ↗
+            </a>
         </div>
 
         <div class="credits">
             <p>CPSC 4030 Data Visualization · Clemson University · 2026</p>
             <p>Anthony Frialde · Life Rouby · Devon Dominick</p>
         </div>
-    </header>
+    </div>
+</header>
 
     <!-- Single-screen dashboard -->
     <main class="dashboard">
@@ -101,6 +116,44 @@
     </main>
 
     <div id="tooltip" role="tooltip"></div>
+
+    <dialog id="screencast-modal" class="screencast-modal"
+        aria-labelledby="screencast-title">
+
+    <div class="modal-heading">
+        <h2 id="screencast-title">CellScope — Project Screencast</h2>
+
+        <form method="dialog">
+            <button class="modal-close" aria-label="Close screencast">
+                ✕
+            </button>
+        </form>
+    </div>
+
+    <div class="video-container">
+        <iframe
+            id="screencast-video"
+            title="CellScope Project Screencast"
+            allow="autoplay; fullscreen; picture-in-picture"
+            allowfullscreen>
+        </iframe>
+    </div>
+
+</dialog>
+
+<script>
+    const screencastModal = document.getElementById("screencast-modal");
+    const screencastVideo = document.getElementById("screencast-video");
+
+    document.getElementById("screencast-button").addEventListener("click", () => {
+        screencastVideo.src = "https://www.loom.com/embed/ffdc4373d7934082be7f854ec2708a3f";
+        screencastModal.showModal();
+    });
+
+    screencastModal.addEventListener("close", () => {
+        screencastVideo.removeAttribute("src");
+    });
+</script>
 
 </body>
 </html>
